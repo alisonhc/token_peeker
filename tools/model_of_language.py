@@ -109,6 +109,19 @@ def print_sentence(sentence: Sentence, show_values: bool = False, max_list_items
 ROUND_TRIP_PROBE = "In general, when someone buys a pack"
 
 
+def special_token_flags(model_key: str) -> dict:
+    """add_bos_token / add_eos_token as set in the checkpoint's tokenizer_config.json (only the
+    ones it sets)."""
+    import json
+    path = os.path.join(model_key, "tokenizer_config.json")
+    if not os.path.exists(path):  # a hub id: let transformers fetch the file
+        from huggingface_hub import hf_hub_download
+        path = hf_hub_download(model_key, "tokenizer_config.json")
+    with open(path, encoding="utf-8") as f:
+        config = json.load(f)
+    return {k: config[k] for k in ("add_bos_token", "add_eos_token") if isinstance(config.get(k), bool)}
+
+
 def check_round_trip(tokenizer, model_key: str):
     """Make sure the tokenizer keeps spaces; if not, reload it from the checkpoint's tokenizer.json.
 
@@ -116,6 +129,12 @@ def check_round_trip(tokenizer, model_key: str):
     "LlamaTokenizer") as a SentencePiece-style tokenizer that drops every space:
     "In general, when someone buys" -> "Ingeneral,whensomeonebuys". Its tokenizer.json is a
     byte-level BPE that is correct, and PreTrainedTokenizerFast loads it as is.
+
+    tokenizer.json's post-processor does not add the BOS token, so add_bos_token/add_eos_token are
+    taken from tokenizer_config.json and passed on: deepseek-llm-7b-base's config says
+    add_bos_token: true, and without it every sequence would be scored without the
+    <｜begin▁of▁sentence｜> the model was trained with. (The broken tokenizer above reports
+    add_bos_token=False too, so the config file is the only reliable source.)
     """
     ids = tokenizer(ROUND_TRIP_PROBE, add_special_tokens=False)["input_ids"]
     if tokenizer.decode(ids).strip() == ROUND_TRIP_PROBE:
@@ -124,7 +143,9 @@ def check_round_trip(tokenizer, model_key: str):
     print(f"WARNING: {type(tokenizer).__name__} for {model_key} does not round-trip "
           f"{ROUND_TRIP_PROBE!r} (got {tokenizer.decode(ids)!r}); reloading tokenizer.json "
           f"with PreTrainedTokenizerFast")
-    fast = PreTrainedTokenizerFast.from_pretrained(model_key)
+    special = special_token_flags(model_key)
+    print(f"  passing {special} from tokenizer_config.json")
+    fast = PreTrainedTokenizerFast.from_pretrained(model_key, **special)
     ids = fast(ROUND_TRIP_PROBE, add_special_tokens=False)["input_ids"]
     if fast.decode(ids).strip() != ROUND_TRIP_PROBE:
         raise ValueError(f"No tokenizer for {model_key} round-trips {ROUND_TRIP_PROBE!r}: "
